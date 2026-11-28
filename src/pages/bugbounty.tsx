@@ -6,7 +6,9 @@ export default function BugBountyPage() {
   return (
     <>
       <HeaderComponent />
-      <BugBountySection />
+      <main>
+        <BugBountySection />
+      </main>
       <Footer />
     </>
   )

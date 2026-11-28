@@ -6,7 +6,9 @@ export default function Contestpage() {
   return (
     <>
     <HeaderComponent/>
-    <ContestSection/>
+    <main>
+      <ContestSection/>
+    </main>
     <Footer/>
     </>
   )

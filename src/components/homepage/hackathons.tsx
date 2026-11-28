@@ -5,7 +5,21 @@ import {
   useState,
   type SyntheticEvent,
 } from "react";
+import { Link } from "react-router-dom";
+import {
+  consumeSeed,
+  formatIstDateTime,
+  getSeed,
+  useHydrated,
+} from "../../lib/prerender";
 import { DotLottieReact } from "@lottiefiles/dotlottie-react";
+import {
+  BTN_TINT,
+  CONTAINER_CLASS,
+  H2_CLASS,
+  SECTION_CLASS,
+  SECTION_HEADER_CLASS,
+} from "./ui";
 
 // Change if your main hackathon page route is different
 const HACKATHON_PAGE_HREF = "/hackathons";
@@ -331,8 +345,35 @@ async function fetchHackathonPreview(
     throw new Error(`HTTP ${response.status}`);
   }
 
-  const json = (await response.json()) as HackathonApiResponse;
+  return selectHackathonPreview(
+    (await response.json()) as HackathonApiResponse,
+    statusFilter,
+  );
+}
 
+// Build-time snapshot (see src/lib/prerender.ts). Null when not prerendered.
+function readHackathonPreviewSeed(
+  statusFilter: "upcoming" | "active",
+): Hackathon[] | null {
+  const raw = getSeed(
+    statusFilter === "active"
+      ? "hackathons-home-live"
+      : "hackathons-home-upcoming",
+  );
+
+  if (!raw) return null;
+
+  try {
+    return selectHackathonPreview(raw as HackathonApiResponse, statusFilter);
+  } catch {
+    return null;
+  }
+}
+
+function selectHackathonPreview(
+  json: HackathonApiResponse,
+  statusFilter: "upcoming" | "active",
+) {
   if (!json.success) {
     throw new Error(json.message || "Hackathon API returned success=false");
   }
@@ -661,6 +702,9 @@ function HackathonListItem({
   hackathon: Hackathon;
   variant: HackathonCardVariant;
 }) {
+  // Countdowns and local-time formatting depend on the viewer's clock, so the
+  // prerendered HTML (and the hydration render) use stable text instead.
+  const hydrated = useHydrated();
   const meta = getPlatform(hackathon.platform);
   const googleCalendarUrl = getGoogleCalendarUrl(hackathon);
 
@@ -685,8 +729,11 @@ function HackathonListItem({
     difficultyLabel ? `Difficulty · ${difficultyLabel}` : null,
   ].filter((item): item is string => Boolean(item));
 
-  const statusText =
-    variant === "live"
+  const statusText = !hydrated
+    ? variant === "live"
+      ? "Live now"
+      : "Upcoming"
+    : variant === "live"
       ? `Ends in ${timeLeft(hackathon.end_time)}`
       : `Starts in ${timeUntil(hackathon.start_time).replace(/^in\s*/, "")}`;
 
@@ -764,7 +811,10 @@ function HackathonListItem({
 
         <div className="mt-auto flex items-center justify-between gap-4 overflow-hidden pt-4 text-xs text-white/55">
           <span className="min-w-0 truncate">
-            Starts · {formatDateTime(hackathon.start_time)}
+            Starts ·{" "}
+            {hydrated
+              ? formatDateTime(hackathon.start_time)
+              : formatIstDateTime(hackathon.start_time)}
           </span>
 
           <span className="ml-auto shrink-0 text-right">
@@ -788,7 +838,7 @@ function HackathonListItem({
               href={hackathon.url}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Visit hackathon"
+              aria-label={`Visit ${hackathon.name}`}
               title="Visit hackathon"
               className="inline-flex items-center justify-center text-white/45 no-underline transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -798,7 +848,7 @@ function HackathonListItem({
             <button
               type="button"
               onClick={() => shareHackathon(hackathon)}
-              aria-label="Share hackathon"
+              aria-label={`Share ${hackathon.name}`}
               title="Share hackathon"
               className="inline-flex items-center justify-center text-white/45 transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -824,14 +874,14 @@ function HackathonColumn({
 }) {
   return (
     <div className="flex h-full w-full min-w-0 flex-col">
-      <div className="mb-5 shrink-0 border-b border-white/10 pb-4">
+      <div className="mb-5 shrink-0 border-b border-white/[0.08] pb-4">
         {variant === "live" ? (
           <div className="flex items-center gap-3">
-            <span className="h-2.5 w-2.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]" />
-            <h3 className="text-2xl font-bold text-white">{title}</h3>
+            <span className="h-2 w-2 rounded-full bg-red-500" />
+            <h3 className="text-xl font-semibold text-white">{title}</h3>
           </div>
         ) : (
-          <h3 className="text-2xl font-bold text-white">{title}</h3>
+          <h3 className="text-xl font-semibold text-white">{title}</h3>
         )}
       </div>
 
@@ -852,12 +902,13 @@ function HackathonColumn({
       </div>
 
       <div className="mt-auto shrink-0 pt-6">
-        <a
-          href={HACKATHON_PAGE_HREF}
-          className="inline-flex w-full items-center justify-center rounded-2xl border border-purple-500/30 bg-purple-500/10 px-5 py-3 text-center text-sm font-semibold text-purple-400 transition-all duration-200 hover:bg-purple-500/15"
+        <Link
+          to={HACKATHON_PAGE_HREF}
+          onClick={() => window.scrollTo(0, 0)}
+          className={`${BTN_TINT} w-full`}
         >
-          See All
-        </a>
+          See all {variant} hackathons
+        </Link>
       </div>
     </div>
   );
@@ -917,12 +968,20 @@ function ListSkeleton() {
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 export default function HackathonSection() {
-  const [topUpcoming, setTopUpcoming] = useState<Hackathon[]>([]);
-  const [topLive, setTopLive] = useState<Hackathon[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [seed] = useState(() => ({
+    upcoming: readHackathonPreviewSeed("upcoming"),
+    live: readHackathonPreviewSeed("active"),
+  }));
+  const [topUpcoming, setTopUpcoming] = useState<Hackathon[]>(
+    seed.upcoming ?? [],
+  );
+  const [topLive, setTopLive] = useState<Hackathon[]>(seed.live ?? []);
+  const [loading, setLoading] = useState(!seed.upcoming && !seed.live);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    consumeSeed("hackathons-home-upcoming");
+    consumeSeed("hackathons-home-live");
     const controller = new AbortController();
     let isMounted = true;
 
@@ -941,18 +1000,26 @@ export default function HackathonSection() {
 
         if (!isMounted || controller.signal.aborted) return;
 
+        // A failed refresh keeps the build-time snapshot on screen.
+        const hadSeed = seed.upcoming !== null || seed.live !== null;
+
         const nextUpcoming =
-          upcomingResult.status === "fulfilled" ? upcomingResult.value : [];
+          upcomingResult.status === "fulfilled"
+            ? upcomingResult.value
+            : (seed.upcoming ?? []);
 
         const nextLive =
-          liveResult.status === "fulfilled" ? liveResult.value : [];
+          liveResult.status === "fulfilled"
+            ? liveResult.value
+            : (seed.live ?? []);
 
         setTopUpcoming(nextUpcoming);
         setTopLive(nextLive);
 
         if (
           upcomingResult.status === "rejected" &&
-          liveResult.status === "rejected"
+          liveResult.status === "rejected" &&
+          !hadSeed
         ) {
           const upcomingReason = upcomingResult.reason;
           const liveReason = liveResult.reason;
@@ -983,9 +1050,11 @@ export default function HackathonSection() {
         if (!isMounted || controller.signal.aborted) return;
 
         console.error("[HackathonSection] Failed to fetch hackathons:", err);
-        setError(
-          err instanceof Error ? err.message : "Failed to fetch hackathons",
-        );
+        if (seed.upcoming === null && seed.live === null) {
+          setError(
+            err instanceof Error ? err.message : "Failed to fetch hackathons",
+          );
+        }
       } finally {
         if (isMounted && !controller.signal.aborted) {
           setLoading(false);
@@ -999,17 +1068,18 @@ export default function HackathonSection() {
       isMounted = false;
       controller.abort();
     };
-  }, []);
+  }, [seed]);
 
   return (
     <section
       id="hackathons"
-      className="relative bg-[#020202] px-5 py-16 font-rubik md:px-8 lg:px-10"
+      aria-labelledby="home-hackathons-heading"
+      className={SECTION_CLASS}
     >
-      <div className="mx-auto max-w-7xl">
-        <div className="mb-12 text-center">
-          <h2 className="text-4xl font-bold leading-tight tracking-tight text-white md:text-5xl">
-            Trending <span className="text-purple-500">Hackathons</span>
+      <div className={CONTAINER_CLASS}>
+        <div className={SECTION_HEADER_CLASS}>
+          <h2 id="home-hackathons-heading" className={H2_CLASS}>
+            Upcoming and Live <span className="text-purple-500">Hackathons</span>
           </h2>
         </div>
 

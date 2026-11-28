@@ -1,5 +1,11 @@
 "use client";
 import {
+  consumeSeed,
+  formatIstDateTime,
+  getSeed,
+  useHydrated,
+} from "../../lib/prerender";
+import {
   useEffect,
   useMemo,
   useRef,
@@ -8,6 +14,10 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from "react";
+import { Link } from "react-router-dom";
+import { ListingGuide, ListingLead } from "../shared/ListingGuide";
+import { useEventPagePath } from "../../lib/useBuildData";
+import { FOCUS, TEXT_LINK_CLASS } from "../homepage/ui";
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Contest {
   id: number;
@@ -429,13 +439,15 @@ async function fetchHackathonPage(
   ) {
     throw new Error(getApiErrorMessage(payload, "Hackathon API returned success=false"));
   }
+  return parseHackathonPage(payload, query.skip, query.limit);
+}
+function parseHackathonPage(
+  payload: unknown,
+  skip: number,
+  limit: number,
+): HackathonPage {
   const contests = normalizeContestResponse(payload);
-  const pagination = normalizePagination(
-    payload,
-    contests,
-    query.skip,
-    query.limit,
-  );
+  const pagination = normalizePagination(payload, contests, skip, limit);
   const record = payload && typeof payload === "object" ? payload as { data?: unknown } : null;
   const receivedCount = Array.isArray(payload)
     ? payload.length
@@ -445,6 +457,21 @@ async function fetchHackathonPage(
     pagination,
     receivedCount,
   };
+}
+// Build-time snapshot of the first upcoming page (see src/lib/prerender.ts).
+// Null when the page was not prerendered or the snapshot is unusable.
+function readFeedSeed(): HackathonPage | null {
+  const raw = getSeed("hackathons-feed");
+  if (!raw) return null;
+  try {
+    const page = parseHackathonPage(raw, 0, CARD_PAGE_SIZE);
+    return {
+      ...page,
+      contests: page.contests.filter((contest) => getContestStatus(contest) === "upcoming"),
+    };
+  } catch {
+    return null;
+  }
 }
 async function fetchCompleteHackathonCatalog(
   baseUrl: string,
@@ -907,11 +934,15 @@ function ShareIcon() {
 }
 // ─── Hackathon-style Card ─────────────────────────────────────────────────────────────
 function ContestCard({ contest }: { contest: Contest }) {
+  // Countdowns and local-time formatting depend on the viewer's clock, so the
+  // prerendered HTML (and the hydration render) use stable text instead.
+  const hydrated = useHydrated();
   const meta = getPlatform(contest.platform);
   const status = getContestStatus(contest);
   const styles = STATUS_STYLES[status];
   const googleCalendarUrl = getGoogleCalendarUrl(contest);
   const description = cleanDescription(contest.description);
+  const eventPagePath = useEventPagePath("hackathons", contest.id, contest.name);
   // Mode is present on every hackathon in the shared API sample.
   // A venue should only appear when the API actually provides a place,
   // rather than duplicating "Online" beside the Online mode badge.
@@ -928,9 +959,11 @@ function ContestCard({ contest }: { contest: Contest }) {
   const visibleTags = getTagList(contest.tags).slice(0, 2);
   const statusText =
     status === "live"
-      ? `Ends in ${timeLeft(contest.end_time)}`
+      ? hydrated ? `Ends in ${timeLeft(contest.end_time)}` : "Live now"
       : status === "upcoming"
-        ? `Starts in ${timeUntil(contest.start_time).replace(/^in\s*/, "")}`
+        ? hydrated
+          ? `Starts in ${timeUntil(contest.start_time).replace(/^in\s*/, "")}`
+          : "Upcoming"
         : "Completed";
   return (
     <article className="group block h-full min-h-[285px] min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.03] to-purple-950/20 p-3 no-underline sm:p-4 transition-all duration-300 hover:-translate-y-1 hover:border-purple-500/40 hover:bg-white/[0.05] hover:shadow-[0_8px_32px_rgba(140,69,255,0.14)]">
@@ -963,9 +996,16 @@ function ContestCard({ contest }: { contest: Contest }) {
           </span>
         </div>
         <div className="mt-3 flex min-w-0 flex-col items-start gap-1.5 sm:flex-row sm:justify-between sm:gap-3">
-          <h4 className="min-h-[3rem] min-w-0 w-full flex-1 sm:w-auto line-clamp-2 text-sm font-semibold leading-6 text-white transition-colors duration-200 group-hover:text-purple-300">
-            {contest.name}
-          </h4>
+          <h3 className="min-h-[3rem] min-w-0 w-full flex-1 sm:w-auto line-clamp-2 text-sm font-semibold leading-6 text-white transition-colors duration-200 group-hover:text-purple-300">
+            {/* SEO-014: crawlable link to the hackathon's own page when one was generated at build time. */}
+            {eventPagePath ? (
+              <Link to={eventPagePath} className={`rounded hover:underline hover:decoration-purple-400/50 hover:underline-offset-4 ${FOCUS}`}>
+                {contest.name}
+              </Link>
+            ) : (
+              contest.name
+            )}
+          </h3>
           <span
             className={`mt-0.5 inline-flex max-w-full shrink-0 items-center rounded-full border px-2 py-1 text-[0.65rem] font-bold tracking-widest sm:px-3 ${styles.badge}`}
           >
@@ -1034,7 +1074,9 @@ function ContestCard({ contest }: { contest: Contest }) {
         )}
         <div className="mt-auto flex min-w-0 flex-col items-start gap-1 pt-4 text-xs text-white/55 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:overflow-hidden">
           <span className="min-w-0 truncate">
-            Starts · {formatDateTime(contest.start_time)}
+            Starts · {hydrated
+              ? formatDateTime(contest.start_time)
+              : formatIstDateTime(contest.start_time)}
           </span>
           <span className="text-left sm:ml-auto sm:shrink-0 sm:text-right">
             Duration · {formatDuration(contest.duration)}
@@ -1055,7 +1097,7 @@ function ContestCard({ contest }: { contest: Contest }) {
               href={contest.url}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Visit hackathon"
+              aria-label={`Visit ${contest.name}`}
               title="Visit hackathon"
               className="inline-flex items-center justify-center text-white/45 no-underline transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -1064,7 +1106,7 @@ function ContestCard({ contest }: { contest: Contest }) {
             <button
               type="button"
               onClick={() => shareHackathon(contest)}
-              aria-label="Share hackathon"
+              aria-label={`Share ${contest.name}`}
               title="Share hackathon"
               className="inline-flex items-center justify-center text-white/45 transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -1204,9 +1246,9 @@ function ContestCalendar({
       <div className="mb-4 flex min-w-0 flex-col gap-3 border-b border-white/10 pb-4 sm:mb-5 sm:gap-4 sm:pb-5">
         <div className="flex min-w-0 items-start justify-between gap-2 sm:gap-4">
           <div className="min-w-0 flex-1">
-            <p className="text-[0.65rem] font-semibold uppercase tracking-[0.22em] text-purple-400">
+            <h2 className="text-[0.65rem] font-semibold uppercase tracking-[0.22em] text-purple-400">
               Hackathon Calendar
-            </p>
+            </h2>
             <h3
               className={`mt-1 font-bold text-white ${
                 expanded ? "text-2xl" : "text-xl"
@@ -1461,7 +1503,7 @@ function ContestDetailsModal({
               href={contest.url}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Visit hackathon"
+              aria-label={`Visit ${contest.name}`}
               title="Visit hackathon"
               className="inline-flex items-center justify-center text-white/45 no-underline transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -1470,7 +1512,7 @@ function ContestDetailsModal({
             <button
               type="button"
               onClick={() => shareHackathon(contest)}
-              aria-label="Share hackathon"
+              aria-label={`Share ${contest.name}`}
               title="Share hackathon"
               className="inline-flex items-center justify-center text-white/45 transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -1779,13 +1821,22 @@ function PlatformDropdown({
 // ─── Main ─────────────────────────────────────────────────────────────────────
 export default function ContestSection() {
   const apiUrl = import.meta.env.VITE_HACKATHONS_API_URL as string | undefined;
+  // Build-time snapshot of the default (Upcoming) feed, if this page was
+  // prerendered. It is shown immediately and replaced by live API data.
+  const [seed] = useState(readFeedSeed);
+  const seedActiveRef = useRef(seed !== null);
+  const [seedPending, setSeedPending] = useState(seed !== null);
   // The cards and calendar intentionally have independent retrieval lifecycles.
   // Cards: server-filtered pages of 20, appended on scroll.
   // Calendar: complete unfiltered dataset, then hide ended hackathons.
-  const [contests, setContests] = useState<Contest[]>([]);
-  const [feedServerTotal, setFeedServerTotal] = useState(0);
-  const [feedNextOffset, setFeedNextOffset] = useState(0);
-  const [serverHasMore, setServerHasMore] = useState(false);
+  const [contests, setContests] = useState<Contest[]>(seed?.contests ?? []);
+  const [feedServerTotal, setFeedServerTotal] = useState(seed?.pagination.total ?? 0);
+  const [feedNextOffset, setFeedNextOffset] = useState(
+    seed ? seed.pagination.offset + seed.receivedCount : 0,
+  );
+  const [serverHasMore, setServerHasMore] = useState(
+    seed ? seed.pagination.has_more && seed.receivedCount >= CARD_PAGE_SIZE : false,
+  );
   const [loadingMore, setLoadingMore] = useState(false);
   const [feedRefreshing, setFeedRefreshing] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -1793,7 +1844,7 @@ export default function ContestSection() {
   const [catalogReady, setCatalogReady] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogReloadKey, setCatalogReloadKey] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(seed === null);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("upcoming");
   const [activePlatform, setActivePlatform] = useState("all");
@@ -1810,6 +1861,10 @@ export default function ContestSection() {
   const feedControllerRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const loadingMoreRef = useRef(false);
+  // The snapshot is only for the first render; later navigations start fresh.
+  useEffect(() => {
+    consumeSeed("hackathons-feed");
+  }, []);
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(id);
@@ -1876,7 +1931,7 @@ export default function ContestSection() {
   // loaded catalog wins for non-search counts; for search we never exceed the
   // number of possible records in the chosen status/platform.
   const matchingTotal = knownMatchingCount ?? feedServerTotal;
-  const canLoadMore = serverHasMore &&
+  const canLoadMore = serverHasMore && !seedPending &&
     (knownMatchingCount === null || contests.length < knownMatchingCount);
   useEffect(() => {
     if (!apiUrl) {
@@ -1890,6 +1945,17 @@ export default function ContestSection() {
       setFeedRefreshing(false);
       return;
     }
+    // First run on a prerendered page: keep the snapshot cards visible while
+    // the live API data is fetched, instead of clearing them.
+    const isDefaultFeed =
+      activeTab === "upcoming" &&
+      activePlatform === "all" &&
+      !debouncedSearch;
+    const keepSeed = seedActiveRef.current && isDefaultFeed;
+    if (!keepSeed) {
+      seedActiveRef.current = false;
+      setSeedPending(false);
+    }
     const generation = ++feedGenerationRef.current;
     const controller = new AbortController();
     feedControllerRef.current?.abort();
@@ -1898,12 +1964,14 @@ export default function ContestSection() {
     loadingMoreRef.current = false;
     setLoadingMore(false);
     setPageError(null);
-    setFeedRefreshing(true);
     setError(null);
-    setContests([]);
-    setFeedNextOffset(0);
-    setServerHasMore(false);
-    setFeedServerTotal(0);
+    if (!keepSeed && !isDefaultFeed) {
+      setFeedRefreshing(true);
+      setContests([]);
+      setFeedNextOffset(0);
+      setServerHasMore(false);
+      setFeedServerTotal(0);
+    }
     void fetchHackathonPage(apiUrl, {
       skip: 0,
       limit: CARD_PAGE_SIZE,
@@ -1913,6 +1981,9 @@ export default function ContestSection() {
     }, controller.signal)
       .then((page) => {
         if (controller.signal.aborted || generation !== feedGenerationRef.current) return;
+        seedActiveRef.current = false;
+        setSeedPending(false);
+
         const matching = page.contests.filter((contest) =>
           getContestStatus(contest) === activeTab &&
           (activePlatform === "all" || contest.platform.toLowerCase() === activePlatform.toLowerCase())
@@ -1932,7 +2003,15 @@ export default function ContestSection() {
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || generation !== feedGenerationRef.current) return;
-        setError(err instanceof Error ? err.message : "Failed to fetch hackathons");
+        console.error("[Hackathons] Failed to refresh hackathons:", err);
+        seedActiveRef.current = false;
+        setSeedPending(false);
+        setContests((current) => {
+          if (current.length === 0) {
+            setError(err instanceof Error ? err.message : "Failed to fetch hackathons");
+          }
+          return current;
+        });
       })
       .finally(() => {
         if (generation === feedGenerationRef.current) {
@@ -2060,6 +2139,7 @@ export default function ContestSection() {
   return (
     <section
       id="contests"
+      aria-labelledby="hackathons-page-heading"
       className="relative min-h-screen min-w-0 overflow-hidden bg-[#020202] px-3 py-14 font-rubik sm:px-5 sm:py-20 md:px-8 lg:px-10"
     >
       <style>
@@ -2080,11 +2160,23 @@ export default function ContestSection() {
         <div className="absolute bottom-20 right-0 h-[320px] w-[320px] rounded-full bg-[#8C45FF]/10 blur-[120px]" />
       </div>
       <div className="relative z-10 mx-auto w-full min-w-0 max-w-7xl 2xl:max-w-[1740px]">
+        <h1
+          id="hackathons-page-heading"
+          className="mb-6 mt-6 text-3xl font-bold leading-tight tracking-tight text-white sm:mt-0 md:text-4xl"
+        >
+          Upcoming &amp; Live <span className="text-purple-500">Hackathons in India</span>
+        </h1>
+        <ListingLead>
+          Hackathons from Devfolio, Unstop, Devpost and other platforms, including many in-person events at colleges
+          across India. Cards show the dates and, when the organiser lists them, whether it's online or in person and
+          where.
+        </ListingLead>
         <div className="mb-8 grid gap-3 md:grid-cols-12 md:items-center">
           <div className="relative min-w-0 w-full md:col-span-8">
             <input
               type="text"
               placeholder="Search hackathons or platforms..."
+              aria-label="Search hackathons or platforms"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="h-[46px] w-full rounded-2xl border border-white/10 bg-white/[0.04] px-5 text-sm text-white outline-none transition-all duration-200 placeholder:text-white/30 focus:border-purple-500/50 focus:bg-white/[0.06] focus:shadow-[0_0_0_4px_rgba(140,69,255,0.08)]"
@@ -2114,8 +2206,8 @@ export default function ContestSection() {
             {error}
           </div>
         ) : (
-          <div className="grid min-w-0 gap-6 pb-16 transition-all duration-500 ease-out sm:pb-24 xl:h-[calc(100vh-260px)] xl:min-h-[560px] xl:grid-cols-3 xl:overflow-visible 2xl:h-[calc(100vh-230px)] 2xl:min-h-[680px] 2xl:gap-8">
-            <aside className={`min-h-0 min-w-0 transition-all duration-500 ease-out ${calendarExpanded ? "xl:col-span-2" : "xl:col-span-1"}`}>
+          <div className="grid min-w-0 gap-6 pb-16 transition-all duration-500 ease-out sm:pb-24 xl:h-[calc(100vh-324px)] xl:min-h-[560px] xl:grid-cols-3 xl:overflow-visible 2xl:h-[calc(100vh-294px)] 2xl:min-h-[680px] 2xl:gap-8">
+            <aside aria-label="Hackathon calendar" className={`min-h-0 min-w-0 transition-all duration-500 ease-out ${calendarExpanded ? "xl:col-span-2" : "xl:col-span-1"}`}>
               <div ref={calendarScrollRef} className="contest-hidden-scrollbar h-full min-w-0 overflow-y-auto overscroll-y-auto sm:pr-1">
                 {catalogReady ? (
                   <ContestCalendar
@@ -2138,7 +2230,7 @@ export default function ContestSection() {
                 )}
               </div>
             </aside>
-            <main className={`min-h-0 min-w-0 transition-all duration-500 ease-out ${calendarExpanded ? "xl:col-span-1" : "xl:col-span-2"}`}>
+            <section aria-labelledby="hackathons-list-heading" className={`min-h-0 min-w-0 transition-all duration-500 ease-out ${calendarExpanded ? "xl:col-span-1" : "xl:col-span-2"}`}>
               <div
                 ref={cardsScrollRef}
                 onScroll={handleCardsScroll}
@@ -2147,9 +2239,9 @@ export default function ContestSection() {
               >
                 <div className="mb-4 flex min-w-0 flex-wrap items-end justify-between gap-2 border-b border-white/10 pb-4 sm:flex-nowrap">
                   <div>
-                    <h3 className="mt-1 text-xl font-bold text-white sm:text-2xl">
+                    <h2 id="hackathons-list-heading" className="mt-1 text-xl font-bold text-white sm:text-2xl">
                       {activeTab === "upcoming" ? "Upcoming" : "Live"} <span className="text-purple-500">Hackathons</span>
-                    </h3>
+                    </h2>
                     <p className="mt-2 text-xs text-white/35">
                       {catalogReady
                         ? `All ${counts.upcoming + counts.live} · Upcoming ${counts.upcoming} · Live ${counts.live}`
@@ -2192,7 +2284,7 @@ export default function ContestSection() {
                   </div>
                 )}
               </div>
-            </main>
+            </section>
           </div>
         )}
         {!loading && !error && (
@@ -2200,6 +2292,54 @@ export default function ContestSection() {
             Showing {contests.length}{catalogReady && !debouncedSearch ? ` of ${matchingTotal}` : ""} {activeTab} hackathons · {catalogReady ? `${availableContests.length} live and upcoming in the full catalogue` : "Calendar catalogue loading"} · Calendar includes all non-ended hackathons
           </p>
         )}
+        <ListingGuide
+          type="hackathons"
+          headingId="hackathons-guide-heading"
+          heading="How the hackathon list works"
+          items={[
+            {
+              term: "Upcoming",
+              text: "Hackathons that haven't started yet. Each organiser sets its own application deadline, which can fall well before the start date, so check the original page early.",
+            },
+            {
+              term: "Live",
+              text: "Also called running or ongoing: hackathons between their start and end dates. Some are month-long programmes, such as open-source events.",
+            },
+            {
+              term: "Ended",
+              text: "Finished hackathons drop off the list and the calendar.",
+            },
+            {
+              term: "Online or in person",
+              text: "When the organiser's listing says so, a card shows Online or Offline (in person) and the venue. Many in-person hackathons here are held at colleges in India, so check the city before you apply.",
+            },
+            {
+              term: "Prizes",
+              text: "Prize details appear only when the source listing includes them. Many listings don't, so the original page is the place to check.",
+            },
+            {
+              term: "Finding a hackathon",
+              text: "Search by name or platform, switch between Upcoming and Live, or choose one platform. The calendar shows hackathons by date.",
+            },
+            {
+              term: "Taking part",
+              text: (
+                <>
+                  Applications, team registration and project submissions happen on the original platform; every card
+                  links there. Questions about a listing on ContestHunt?{" "}
+                  <Link to="/about#contact" className={TEXT_LINK_CLASS}>
+                    Contact us
+                  </Link>
+                  .
+                </>
+              ),
+            },
+          ]}
+          related={[
+            { label: "Upcoming and live coding contests", to: "/contests" },
+            { label: "About ContestHunt", to: "/about" },
+          ]}
+        />
       </div>
       <ContestDetailsModal contest={selectedContest} onClose={() => setSelectedContest(null)} />
     </section>

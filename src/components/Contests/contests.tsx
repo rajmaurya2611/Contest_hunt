@@ -3,6 +3,12 @@
 
 
 import {
+  consumeSeed,
+  formatIstDateTime,
+  getSeed,
+  useHydrated,
+} from "../../lib/prerender";
+import {
 
   useEffect,
 
@@ -17,6 +23,10 @@ import {
   type RefObject,
 
 } from "react";
+import { Link } from "react-router-dom";
+import { ListingGuide, ListingLead } from "../shared/ListingGuide";
+import { useEventPagePath } from "../../lib/useBuildData";
+import { FOCUS, PLAY_STORE_URL, TEXT_LINK_CLASS } from "../homepage/ui";
 
 
 
@@ -557,17 +567,38 @@ async function fetchContestPage(
     throw new Error(getApiErrorMessage(payload, "Contest API returned success=false"));
   }
 
+  return parseContestPage(payload, query.skip);
+}
+
+function parseContestPage(payload: unknown, skip: number): ContestPage {
   const contests = normalizeContestResponse(payload);
   const rawData = payload && typeof payload === "object"
     ? (payload as { data?: unknown }).data
     : null;
   const rawCount = Array.isArray(rawData) ? rawData.length : 0;
-  const pagination = normalizePagination(payload, query.skip);
+  const pagination = normalizePagination(payload, skip);
 
   if (pagination.has_more && rawCount === 0) {
     throw new Error("Contest API reported more pages but returned zero records");
   }
   return { contests, pagination, rawCount };
+}
+
+// Build-time snapshot of the first upcoming page (see src/lib/prerender.ts).
+// Null when the page was not prerendered or the snapshot is unusable.
+function readFeedSeed(): ContestPage | null {
+  const raw = getSeed("contests-feed");
+  if (!raw) return null;
+
+  try {
+    const page = parseContestPage(raw, 0);
+    return {
+      ...page,
+      contests: page.contests.filter((contest) => contest.status === "upcoming"),
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function fetchCompleteContestCatalog(
@@ -1676,17 +1707,24 @@ function getContestExtras(contest: Contest): string[] {
 }
 
 function ContestCard({ contest }: { contest: Contest }) {
+  // Countdowns and local-time formatting depend on the viewer's clock, so the
+  // prerendered HTML (and the hydration render) use stable text instead.
+  const hydrated = useHydrated();
+  const startLabel = hydrated
+    ? formatDateTime(contest.start_time)
+    : formatIstDateTime(contest.start_time);
   const meta = getPlatform(contest.platform);
   const status = contest.status;
   const styles = STATUS_STYLES[status];
   const googleCalendarUrl = getGoogleCalendarUrl(contest);
   const description = cleanContestDescription(contest.description) || "Coding contest";
   const extras = getContestExtras(contest);
+  const eventPagePath = useEventPagePath("contests", contest.id, contest.name);
   const timingLabel =
     status === "live"
-      ? `Ends · ${timeLeft(contest.end_time)}`
+      ? hydrated ? `Ends · ${timeLeft(contest.end_time)}` : "Live now"
       : status === "upcoming"
-        ? `Starts · ${timeUntil(contest.start_time)}`
+        ? hydrated ? `Starts · ${timeUntil(contest.start_time)}` : "Upcoming"
         : "Contest completed";
 
   return (
@@ -1724,15 +1762,22 @@ function ContestCard({ contest }: { contest: Contest }) {
         title={contest.name}
         className="mt-4 h-12 min-h-12 shrink-0 overflow-hidden line-clamp-2 text-[1rem] font-semibold leading-6 text-white transition-colors duration-200 group-hover:text-purple-300"
       >
-        {contest.name}
+        {/* SEO-014: crawlable link to the contest's own page when one was generated at build time. */}
+        {eventPagePath ? (
+          <Link to={eventPagePath} className={`rounded hover:underline hover:decoration-purple-400/50 hover:underline-offset-4 ${FOCUS}`}>
+            {contest.name}
+          </Link>
+        ) : (
+          contest.name
+        )}
       </h3>
 
       {/* Primary data from the API, no empty fields or decorative placeholders. */}
       <div className="mt-3 grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-3">
         <div className="min-w-0">
           <p className="text-[0.64rem] font-semibold uppercase tracking-wider text-white/35">Starts</p>
-          <p className="mt-1 truncate text-[0.75rem] font-medium text-white/75" title={formatDateTime(contest.start_time)}>
-            {formatDateTime(contest.start_time)}
+          <p className="mt-1 truncate text-[0.75rem] font-medium text-white/75" title={startLabel}>
+            {startLabel}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
@@ -1782,7 +1827,7 @@ function ContestCard({ contest }: { contest: Contest }) {
             href={contest.url}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="Visit contest"
+            aria-label={`Visit ${contest.name}`}
             title="Visit contest"
             className="inline-flex items-center justify-center text-white/45 no-underline transition-all duration-200 hover:scale-110 hover:text-purple-300"
           >
@@ -1791,7 +1836,7 @@ function ContestCard({ contest }: { contest: Contest }) {
           <button
             type="button"
             onClick={() => shareContest(contest)}
-            aria-label="Share contest"
+            aria-label={`Share ${contest.name}`}
             title="Share contest"
             className="inline-flex items-center justify-center text-white/45 transition-all duration-200 hover:scale-110 hover:text-purple-300"
           >
@@ -2099,11 +2144,11 @@ function ContestCalendar({
 
           <div>
 
-            <p className="text-[0.65rem] font-semibold uppercase tracking-[0.22em] text-purple-400">
+            <h2 className="text-[0.65rem] font-semibold uppercase tracking-[0.22em] text-purple-400">
 
               Contest Calendar
 
-            </p>
+            </h2>
 
 
 
@@ -2547,7 +2592,7 @@ function ContestDetailsModal({
               href={contest.url}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Visit contest"
+              aria-label={`Visit ${contest.name}`}
               title="Visit contest"
               className="inline-flex items-center justify-center text-white/45 no-underline transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -2556,7 +2601,7 @@ function ContestDetailsModal({
             <button
               type="button"
               onClick={() => shareContest(contest)}
-              aria-label="Share contest"
+              aria-label={`Share ${contest.name}`}
               title="Share contest"
               className="inline-flex items-center justify-center text-white/45 transition-all duration-200 hover:scale-110 hover:text-purple-300"
             >
@@ -3227,11 +3272,19 @@ function PlatformDropdown({
 export default function ContestSection() {
   const apiUrl = import.meta.env.VITE_CONTESTS_API_URL as string | undefined;
 
+  // Build-time snapshot of the default (Upcoming) feed, if this page was
+  // prerendered. It is shown immediately and replaced by live API data.
+  const [seed] = useState(readFeedSeed);
+  const seedActiveRef = useRef(seed !== null);
+  const [seedPending, setSeedPending] = useState(seed !== null);
+
   // Server-filtered card feed: 20 contests per API page.
-  const [contests, setContests] = useState<Contest[]>([]);
-  const [feedNextOffset, setFeedNextOffset] = useState(0);
-  const [feedHasMore, setFeedHasMore] = useState(false);
-  const [feedLastPageSize, setFeedLastPageSize] = useState(0);
+  const [contests, setContests] = useState<Contest[]>(seed?.contests ?? []);
+  const [feedNextOffset, setFeedNextOffset] = useState(
+    seed ? seed.pagination.offset + seed.rawCount : 0,
+  );
+  const [feedHasMore, setFeedHasMore] = useState(seed?.pagination.has_more ?? false);
+  const [feedLastPageSize, setFeedLastPageSize] = useState(seed?.rawCount ?? 0);
   const [feedLoading, setFeedLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState(false);
@@ -3243,7 +3296,7 @@ export default function ContestSection() {
   const [masterError, setMasterError] = useState(false);
   const [catalogRetry, setCatalogRetry] = useState(0);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(seed === null);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("upcoming");
   const [activePlatform, setActivePlatform] = useState("all");
@@ -3263,6 +3316,11 @@ export default function ContestSection() {
   const feedGenerationRef = useRef(0);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const loadingMoreRef = useRef(false);
+
+  // The snapshot is only for the first render; later navigations start fresh.
+  useEffect(() => {
+    consumeSeed("contests-feed");
+  }, []);
 
   // Keep typing responsive while avoiding an API request for every keystroke.
   useEffect(() => {
@@ -3386,6 +3444,18 @@ export default function ContestSection() {
       return;
     }
 
+    // First run on a prerendered page: keep the snapshot cards visible while
+    // the live API data is fetched, instead of flashing skeletons.
+    const isDefaultFeed =
+      activeTab === "upcoming" &&
+      activePlatform === "all" &&
+      !debouncedSearch;
+    const keepSeed = seedActiveRef.current && isDefaultFeed;
+    if (!keepSeed) {
+      seedActiveRef.current = false;
+      setSeedPending(false);
+    }
+
     const generation = ++feedGenerationRef.current;
     const controller = new AbortController();
 
@@ -3395,9 +3465,12 @@ export default function ContestSection() {
 
     setLoadingMore(false);
     setLoadMoreError(false);
-    setFeedHasMore(false);
-    setFeedLastPageSize(0);
-    setFeedLoading(true);
+    if (!keepSeed && !isDefaultFeed) {
+      setFeedHasMore(false);
+      setFeedLastPageSize(0);
+      setFeedLoading(true);
+      setContests([]);
+    }
     setError(null);
 
     (async () => {
@@ -3418,6 +3491,8 @@ export default function ContestSection() {
           return;
         }
 
+        seedActiveRef.current = false;
+        setSeedPending(false);
         setContests(page.contests.filter((contest) => contest.status === activeTab));
         setFeedHasMore(page.pagination.has_more);
         setFeedLastPageSize(page.rawCount);
@@ -3431,7 +3506,16 @@ export default function ContestSection() {
         if (err instanceof DOMException && err.name === "AbortError") return;
         if (generation !== feedGenerationRef.current) return;
 
-        setError(err instanceof Error ? err.message : "Failed to fetch contests");
+        console.error("[ContestSection] Failed to refresh contests:", err);
+        seedActiveRef.current = false;
+        setSeedPending(false);
+
+        setContests((current) => {
+          if (current.length === 0) {
+            setError(err instanceof Error ? err.message : "Failed to fetch contests");
+          }
+          return current;
+        });
       } finally {
         if (generation === feedGenerationRef.current) {
           setLoading(false);
@@ -3450,7 +3534,7 @@ export default function ContestSection() {
   ]);
 
   async function loadMoreContests(retry = false) {
-    if (!apiUrl || loading || feedLoading || (!retry && loadMoreError) || !canFetchNextPage || loadingMoreRef.current) return;
+    if (!apiUrl || loading || feedLoading || seedPending || (!retry && loadMoreError) || !canFetchNextPage || loadingMoreRef.current) return;
     if (activePlatform !== "all" && activePlatformId === null) return;
 
     const generation = feedGenerationRef.current;
@@ -3521,11 +3605,11 @@ export default function ContestSection() {
 
   useEffect(() => {
     const panel = cardsScrollRef.current;
-    if (!panel || loading || feedLoading || error || !canFetchNextPage || loadingMore || loadMoreError) return;
+    if (!panel || loading || feedLoading || seedPending || error || !canFetchNextPage || loadingMore || loadMoreError) return;
     if (panel.scrollHeight - panel.clientHeight <= LOAD_MORE_THRESHOLD_PX) {
       void loadMoreContests();
     }
-  }, [contests.length, canFetchNextPage, loading, feedLoading, error, loadingMore, loadMoreError, calendarExpanded]);
+  }, [contests.length, canFetchNextPage, loading, feedLoading, seedPending, error, loadingMore, loadMoreError, calendarExpanded]);
 
   // The sentinel handles automatic pagination even when the browser does not
   // dispatch a normal scroll event (for example, when a linked wheel handler
@@ -3535,7 +3619,7 @@ export default function ContestSection() {
     const sentinel = paginationSentinelRef.current;
     const panel = cardsScrollRef.current;
     if (
-      !sentinel || !panel || !canFetchNextPage || loading || feedLoading ||
+      !sentinel || !panel || !canFetchNextPage || loading || feedLoading || seedPending ||
       loadingMore || loadMoreError || error || typeof IntersectionObserver === "undefined"
     ) return;
 
@@ -3560,6 +3644,7 @@ export default function ContestSection() {
     canFetchNextPage,
     loading,
     feedLoading,
+    seedPending,
     loadingMore,
     loadMoreError,
     error,
@@ -3683,6 +3768,8 @@ export default function ContestSection() {
 
       id="contests"
 
+      aria-labelledby="contests-page-heading"
+
       className="relative min-h-screen overflow-hidden bg-[#020202] px-5 py-20 font-rubik md:px-8 lg:px-10"
 
     >
@@ -3729,6 +3816,18 @@ export default function ContestSection() {
 
       <div className="relative z-10 mx-auto max-w-7xl 2xl:max-w-[1880px] min-[2200px]:max-w-[2160px]">
 
+        <h1
+          id="contests-page-heading"
+          className="mb-6 text-3xl font-bold leading-tight tracking-tight text-white md:text-4xl"
+        >
+          Upcoming &amp; Live <span className="text-purple-500">Coding Contests</span>
+        </h1>
+
+        <ListingLead>
+          Coding contests from Codeforces, LeetCode, AtCoder, CodeChef and other platforms in one list. Each card
+          shows when a contest starts, how long it runs and where to join.
+        </ListingLead>
+
         <div className="mb-8 grid gap-3 md:grid-cols-12 md:items-center">
 
           <div className="relative w-full md:col-span-8">
@@ -3738,6 +3837,8 @@ export default function ContestSection() {
               type="text"
 
               placeholder="Search contests or platforms..."
+
+              aria-label="Search contests or platforms"
 
               value={search}
               maxLength={100}
@@ -3816,9 +3917,11 @@ export default function ContestSection() {
 
         ) : (
 
-          <div className="grid gap-6 transition-all duration-500 ease-out pb-24 xl:h-[calc(100vh-260px)] xl:min-h-[560px] xl:grid-cols-3 xl:overflow-visible 2xl:h-[calc(100dvh-240px)] 2xl:min-h-[680px] 2xl:grid-cols-3 2xl:gap-8 min-[2200px]:grid-cols-6">
+          <div className="grid gap-6 transition-all duration-500 ease-out pb-24 xl:h-[calc(100vh-324px)] xl:min-h-[560px] xl:grid-cols-3 xl:overflow-visible 2xl:h-[calc(100dvh-304px)] 2xl:min-h-[680px] 2xl:grid-cols-3 2xl:gap-8 min-[2200px]:grid-cols-6">
 
             <aside
+
+              aria-label="Contest calendar"
 
               className={`min-h-0 transition-all duration-500 ease-out ${
 
@@ -3873,7 +3976,9 @@ export default function ContestSection() {
 
 
 
-            <main
+            <section
+
+              aria-labelledby="contests-list-heading"
 
               className={`min-h-0 transition-all duration-500 ease-out ${
 
@@ -3899,13 +4004,13 @@ export default function ContestSection() {
 
                   <div>
 
-                    <h3 className="mt-1 text-2xl font-bold text-white">
+                    <h2 id="contests-list-heading" className="mt-1 text-2xl font-bold text-white">
 
                       {activeTab === "upcoming" ? "Upcoming" : "Live"}{" "}
 
                       <span className="text-purple-500">Contests</span>
 
-                    </h3>
+                    </h2>
                     {visibleTotal !== null && (
                       <p className="mt-1 text-[0.67rem] text-white/35">
                         All {visibleTotal} · Upcoming {counts.upcoming} · Live {counts.live}
@@ -4016,7 +4121,7 @@ export default function ContestSection() {
 
               </div>
 
-            </main>
+            </section>
 
           </div>
 
@@ -4033,6 +4138,47 @@ export default function ContestSection() {
             {" · Calendar includes upcoming and live contests only"}
           </p>
         )}
+
+        <ListingGuide
+          type="contests"
+          headingId="contests-guide-heading"
+          heading="How the contest list works"
+          items={[
+            {
+              term: "Upcoming",
+              text: "Contests that haven't started yet, with the start time and how long each one runs. Add any of them to Google Calendar from its card.",
+            },
+            {
+              term: "Live",
+              text: "Also called running or ongoing: contests that have started and haven't ended, with the time left. Some long-format contests stay live for days or weeks.",
+            },
+            {
+              term: "Ended",
+              text: "Finished contests drop off the list and the calendar, so you only see contests that are still ahead or in progress.",
+            },
+            {
+              term: "Finding a contest",
+              text: "Search by contest or platform name, switch between Upcoming and Live, or choose one platform. The calendar shows contests by day. Times use your device's time zone.",
+            },
+            {
+              term: "Taking part",
+              text: (
+                <>
+                  ContestHunt doesn't host contests. Each listing links to the contest on its own platform, where you
+                  register and compete. To get a reminder before a contest starts, use the{" "}
+                  <a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer" className={TEXT_LINK_CLASS}>
+                    Android app
+                  </a>
+                  .
+                </>
+              ),
+            },
+          ]}
+          related={[
+            { label: "Upcoming and live hackathons", to: "/hackathons" },
+            { label: "About ContestHunt", to: "/about" },
+          ]}
+        />
 
       </div>
 

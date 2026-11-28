@@ -1,7 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  consumeSeed,
+  formatIstDateTime,
+  getSeed,
+  useHydrated,
+} from "../../lib/prerender";
 import { useRive, Layout, Fit, Alignment } from "@rive-app/react-webgl2";
+import {
+  BTN_TINT,
+  CONTAINER_CLASS,
+  H2_CLASS,
+  SECTION_CLASS,
+  SECTION_HEADER_CLASS,
+} from "./ui";
 
 // ─── Rive config ──────────────────────────────────────────────────────────────
 
@@ -264,21 +278,10 @@ function isValidContest(contest: Contest) {
   );
 }
 
-async function fetchContestPreview(
-  baseUrl: string,
+function selectContestPreview(
+  json: ContestApiResponse,
   statusFilter: ContestPreviewStatusFilter,
-  signal: AbortSignal,
 ) {
-  const url = buildContestPreviewApiUrl(baseUrl, statusFilter, 5);
-  console.info("[ContestSection] Fetching contest preview:", {
-    statusFilter,
-    url,
-  });
-  const res = await fetch(url, { signal });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const json = (await res.json()) as ContestApiResponse;
   if (!json.success) {
     throw new Error(json.message || "Contest API returned success=false");
   }
@@ -296,6 +299,43 @@ async function fetchContestPreview(
         : a.start_time - b.start_time,
     )
     .slice(0, 5);
+}
+
+async function fetchContestPreview(
+  baseUrl: string,
+  statusFilter: ContestPreviewStatusFilter,
+  signal: AbortSignal,
+) {
+  const url = buildContestPreviewApiUrl(baseUrl, statusFilter, 5);
+  console.info("[ContestSection] Fetching contest preview:", {
+    statusFilter,
+    url,
+  });
+  const res = await fetch(url, { signal });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return selectContestPreview(
+    (await res.json()) as ContestApiResponse,
+    statusFilter,
+  );
+}
+
+// Build-time snapshot (see src/lib/prerender.ts). Null when not prerendered.
+function readContestPreviewSeed(
+  statusFilter: ContestPreviewStatusFilter,
+): Contest[] | null {
+  const raw = getSeed(
+    statusFilter === "active"
+      ? "contests-home-live"
+      : "contests-home-upcoming",
+  );
+  if (!raw) return null;
+  try {
+    return selectContestPreview(raw as ContestApiResponse, statusFilter);
+  } catch {
+    return null;
+  }
 }
 
 const APP_DOWNLOAD_URL =
@@ -573,11 +613,17 @@ function ContestListItem({
   contest: Contest;
   variant: ContestCardVariant;
 }) {
+  // Countdowns and local-time formatting depend on the viewer's clock, so the
+  // prerendered HTML (and the hydration render) use stable text instead.
+  const hydrated = useHydrated();
   const meta = getPlatform(contest.platform_name);
   const googleCalendarUrl = getGoogleCalendarUrl(contest);
   const description = cleanDescription(contest.description, 180);
-  const statusText =
-    variant === "live"
+  const statusText = !hydrated
+    ? variant === "live"
+      ? "Live now"
+      : "Upcoming"
+    : variant === "live"
       ? `Ends · ${timeLeft(contest.end_time)}`
       : `Starts · ${timeUntil(contest.start_time).replace(/^in\s*/, "")}`;
   return (
@@ -636,7 +682,9 @@ function ContestListItem({
             Starts
           </div>
           <div className="truncate text-xs font-medium text-white/80">
-            {formatDateTime(contest.start_time)}
+            {hydrated
+              ? formatDateTime(contest.start_time)
+              : formatIstDateTime(contest.start_time)}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-4">
@@ -680,7 +728,7 @@ function ContestListItem({
             href={contest.url}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="Visit contest"
+            aria-label={`Visit ${contest.name}`}
             title="Visit contest"
             className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.025] text-white/40 no-underline transition-all duration-200 hover:border-purple-500/30 hover:bg-purple-500/10 hover:text-purple-300"
           >
@@ -689,7 +737,7 @@ function ContestListItem({
           <button
             type="button"
             onClick={() => shareContest(contest)}
-            aria-label="Share contest"
+            aria-label={`Share ${contest.name}`}
             title="Share contest"
             className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.025] text-white/40 transition-all duration-200 hover:border-purple-500/30 hover:bg-purple-500/10 hover:text-purple-300"
           >
@@ -721,16 +769,16 @@ function ContestColumn({
   return (
     <div className="flex w-full min-w-0 flex-col">
       {/* Column heading */}
-      <div className="mb-5 border-b border-white/10 pb-4">
+      <div className="mb-5 border-b border-white/[0.08] pb-4">
         {variant === "live" ? (
           <div className="flex min-w-0 items-center gap-3">
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.8)]" />
-            <h3 className="min-w-0 text-2xl font-bold text-white">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-red-500" />
+            <h3 className="min-w-0 text-xl font-semibold text-white">
               {title}
             </h3>
           </div>
         ) : (
-          <h3 className="min-w-0 text-2xl font-bold text-white">
+          <h3 className="min-w-0 text-xl font-semibold text-white">
             {title}
           </h3>
         )}
@@ -757,12 +805,13 @@ function ContestColumn({
       </div>
       {/* See All - immediately after the last card */}
       <div className="mt-6 shrink-0">
-        <a
-          href={CONTEST_PAGE_HREF}
-          className="inline-flex w-full items-center justify-center rounded-2xl border border-purple-500/30 bg-purple-500/10 px-5 py-3 text-center text-sm font-semibold text-purple-400 transition-all duration-200 hover:bg-purple-500/15"
+        <Link
+          to={CONTEST_PAGE_HREF}
+          onClick={() => window.scrollTo(0, 0)}
+          className={`${BTN_TINT} w-full`}
         >
-          See All
-        </a>
+          See all {variant} contests
+        </Link>
       </div>
     </div>
   );
@@ -812,13 +861,23 @@ function ListSkeleton() {
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 export default function ContestSection() {
-  const [upcomingContests, setUpcomingContests] = useState<Contest[]>([]);
-  const [liveContests, setLiveContests] = useState<Contest[]>([]);
+  const [seed] = useState(() => ({
+    upcoming: readContestPreviewSeed("upcoming"),
+    live: readContestPreviewSeed("active"),
+  }));
+  const [upcomingContests, setUpcomingContests] = useState<Contest[]>(
+    seed.upcoming ?? [],
+  );
+  const [liveContests, setLiveContests] = useState<Contest[]>(
+    seed.live ?? [],
+  );
   const [upcomingError, setUpcomingError] = useState<string | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!seed.upcoming && !seed.live);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    consumeSeed("contests-home-upcoming");
+    consumeSeed("contests-home-live");
     const controller = new AbortController();
     async function loadContestPreviews() {
       try {
@@ -831,6 +890,8 @@ export default function ContestSection() {
           fetchContestPreview(apiUrl, "active", controller.signal),
         ]);
         if (controller.signal.aborted) return;
+        // A failed refresh keeps the build-time snapshot on screen.
+        const hadSeed = seed.upcoming !== null || seed.live !== null;
         if (upcomingResult.status === "fulfilled") {
           setUpcomingContests(upcomingResult.value);
           setUpcomingError(null);
@@ -843,7 +904,7 @@ export default function ContestSection() {
             "[ContestSection] Upcoming preview failed:",
             upcomingResult.reason,
           );
-          setUpcomingError(message);
+          if (seed.upcoming === null) setUpcomingError(message);
         }
         if (liveResult.status === "fulfilled") {
           setLiveContests(liveResult.value);
@@ -857,11 +918,12 @@ export default function ContestSection() {
             "[ContestSection] Live preview failed:",
             liveResult.reason,
           );
-          setLiveError(message);
+          if (seed.live === null) setLiveError(message);
         }
         if (
           upcomingResult.status === "rejected" &&
-          liveResult.status === "rejected"
+          liveResult.status === "rejected" &&
+          !hadSeed
         ) {
           setError("Failed to load contest previews");
         } else {
@@ -873,9 +935,11 @@ export default function ContestSection() {
           "[ContestSection] Failed to load contest previews:",
           err,
         );
-        setError(
-          err instanceof Error ? err.message : "Failed to fetch",
-        );
+        if (seed.upcoming === null && seed.live === null) {
+          setError(
+            err instanceof Error ? err.message : "Failed to fetch",
+          );
+        }
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -886,16 +950,17 @@ export default function ContestSection() {
     return () => {
       controller.abort();
     };
-  }, []);
+  }, [seed]);
   return (
     <section
       id="contests"
-      className="relative bg-[#020202] px-5 py-16 font-rubik md:px-8 lg:px-10"
+      aria-labelledby="home-contests-heading"
+      className={SECTION_CLASS}
     >
-      <div className="mx-auto w-full max-w-7xl min-w-0">
+      <div className={CONTAINER_CLASS}>
         {/* Section heading */}
-        <div className="mb-12 text-center">
-          <h2 className="text-4xl font-bold leading-tight tracking-tight text-white md:text-5xl">
+        <div className={SECTION_HEADER_CLASS}>
+          <h2 id="home-contests-heading" className={H2_CLASS}>
             Coding <span className="text-purple-500">Contests</span>
           </h2>
         </div>

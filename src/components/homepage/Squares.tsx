@@ -192,13 +192,19 @@ const Squares: React.FC<SquaresProps> = ({
   }, [resize, draw]);
 
   useEffect(() => {
+    // Reduced motion: keep the grid, but as a single static frame.
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (reduceMotion.matches) {
+      draw();
+      return;
+    }
     const start = () => { if (rafRef.current == null) rafRef.current = requestAnimationFrame(tick); };
     const stop  = () => { if (rafRef.current != null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; } };
     const onVis = () => (document.hidden ? stop() : start());
     start();
     document.addEventListener("visibilitychange", onVis);
     return () => { stop(); document.removeEventListener("visibilitychange", onVis); };
-  }, [tick]);
+  }, [tick, draw]);
 
   return (
     <canvas

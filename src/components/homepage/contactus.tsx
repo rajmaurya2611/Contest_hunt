@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { DotLottieReact } from "@lottiefiles/dotlottie-react";
+import { BTN_SOLID, CONTAINER_CLASS, H2_CLASS, SECTION_CLASS } from "./ui";
 
 const CONTACT_EMAIL = "mail.miraidyo@gmail.com";
 const SEND_LOTTIE_SRC = "/animations/Gibli Tribute.lottie";
@@ -20,74 +21,59 @@ export default function ContactUs() {
   };
 
   return (
-    <footer className="relative overflow-hidden bg-[#020202] px-5 py-16 font-rubik md:px-8 lg:px-10">
-      <div className="pointer-events-none absolute inset-0">
-        <div className="absolute left-1/2 top-10 h-[340px] w-[340px] -translate-x-1/2 rounded-full bg-[#8C45FF]/10 blur-[120px]" />
-        <div className="absolute -left-28 bottom-10 h-[280px] w-[280px] rounded-full bg-purple-700/10 blur-[110px]" />
-        <div className="absolute -right-28 bottom-10 h-[280px] w-[280px] rounded-full bg-violet-500/10 blur-[110px]" />
-        <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-purple-500/50 to-transparent" />
-      </div>
-
-      <div className="mx-auto max-w-7xl">
-        {/* Top Center Heading */}
-        <div className="mx-auto mb-12 max-w-3xl text-center">
-          <h2 className="text-4xl font-bold leading-tight tracking-tight text-white md:text-5xl">
+    <section
+      aria-labelledby="home-contact-heading"
+      className={`${SECTION_CLASS} overflow-hidden`}
+    >
+      <div className={CONTAINER_CLASS}>
+        <div className="mx-auto mb-10 max-w-2xl text-center md:mb-12">
+          <h2 id="home-contact-heading" className={H2_CLASS}>
             Want to tell us{" "}
             <span className="text-purple-500">something?</span>
           </h2>
 
-          <p className="mx-auto mt-5 max-w-2xl text-sm leading-6 text-white/45 md:text-base">
+          <p className="mx-auto mt-4 max-w-xl text-sm leading-7 text-white/50 md:text-base">
             Found a bug, want a platform added, or have feedback for
             ContestHunt? Write to us directly.
           </p>
 
           <a
             href={`mailto:${CONTACT_EMAIL}`}
-            className="mt-5 inline-block text-sm font-semibold text-purple-400 no-underline transition-colors duration-200 hover:text-purple-300"
+            className="mt-4 inline-flex min-h-8 items-center break-all rounded text-sm font-medium text-purple-400 no-underline transition-colors duration-200 hover:text-purple-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-400"
           >
             {CONTACT_EMAIL}
           </a>
         </div>
 
-        {/* Left Lottie + Right Message Box */}
-        <div className="grid lg:grid-cols-2 lg:items-center">
-          {/* Left Lottie */}
+        <div className="grid items-center gap-8 lg:grid-cols-2 lg:gap-16">
           <div className="flex justify-center lg:justify-start">
-            <div className="w-full max-w-[420px] md:h-[340px] md:max-w-[520px]">
-            {/* <div className="w-full max-w-[520px] md:h-[520px] md:max-w-[520px]"> */}
+            <div className="w-full max-w-[360px] md:h-[320px] md:max-w-[460px]">
               <DotLottieReact src={SEND_LOTTIE_SRC} loop autoplay />
             </div>
           </div>
 
-          {/* Right Message Box */}
           <div className="w-full">
-            {/* <label
-              htmlFor="footer-message"
-              className="text-xs font-bold uppercase tracking-[0.18em] text-white/35"
-            >
-              Write your message
-            </label> */}
-
             <textarea
               id="footer-message"
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              rows={8}
+              rows={7}
+              aria-label="Your message"
               placeholder="Type your message and send this opens your mail app with the message prefilled."
-              className="mt-4 w-full resize-none rounded-[26px] border border-white/10 bg-white/[0.025] px-5 py-5 text-sm leading-6 text-white outline-none transition-all duration-200 placeholder:text-white/25 focus:border-purple-500/50 focus:bg-white/[0.035]"
+              className="w-full resize-none rounded-2xl border border-white/10 bg-white/[0.02] px-5 py-4 text-sm leading-6 text-white outline-none transition-colors duration-200 placeholder:text-white/30 focus:border-purple-400/60 focus-visible:ring-2 focus-visible:ring-purple-400/30"
             />
 
             <button
               type="button"
               onClick={handleSendMessage}
               disabled={!message.trim()}
-              className="mt-4 w-full rounded-full border border-purple-500/30 bg-purple-500/10 px-6 py-3.5 text-sm font-semibold text-purple-300 transition-all duration-200 hover:bg-purple-500/15 disabled:cursor-not-allowed disabled:opacity-40"
+              className={`${BTN_SOLID} mt-3 w-full disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[#8C45FF]`}
             >
               Send Message
             </button>
           </div>
         </div>
       </div>
-    </footer>
+    </section>
   );
 }
